@@ -1,7 +1,9 @@
 package com.movietub4u.app
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Bundle
 import android.os.Message
 import android.view.View
@@ -18,8 +20,8 @@ class MainActivity : AppCompatActivity() {
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private lateinit var fullscreenContainer: FrameLayout
 
-    // Your main official website URL
-    private val START_URL = "https://movietub4u.lovable.app"
+    // Official Vercel Domain
+    private val START_URL = "https://movietub4u.vercel.app/"
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,10 +55,18 @@ class MainActivity : AppCompatActivity() {
         val s = webView.settings
         s.javaScriptEnabled = true
         s.domStorageEnabled = true
+        s.databaseEnabled = true
         s.mediaPlaybackRequiresUserGesture = false
         s.allowFileAccess = false
-        s.useWideViewPort = true
-        s.loadWithOverviewMode = true
+        s.allowContentAccess = false
+
+        // Strict Mobile Viewport (Dashboard size fix & zoom lock)
+        s.useWideViewPort = false
+        s.loadWithOverviewMode = false
+        s.setSupportZoom(false)
+        s.builtInZoomControls = false
+        s.displayZoomControls = false
+        s.textZoom = 100
         s.cacheMode = WebSettings.LOAD_DEFAULT
         s.userAgentString = s.userAgentString + " Movietub4uPlayer/1.0"
 
@@ -65,7 +75,6 @@ class MainActivity : AppCompatActivity() {
         s.javaScriptCanOpenWindowsAutomatically = false
 
         webView.webViewClient = object : WebViewClient() {
-            // Intercept Network Requests (Kill Ads Before Loading)
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                 val url = request?.url?.toString() ?: return null
                 if (AdBlocker.isAd(url)) {
@@ -76,17 +85,32 @@ class MainActivity : AppCompatActivity() {
 
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val url = request?.url?.toString() ?: return false
-                // Block ad navigation redirects
+
+                // 1. Block ad redirects
                 if (AdBlocker.isAd(url)) {
                     return true
                 }
+
+                // 2. Open WhatsApp or Telegram smoothly in their official Android apps
+                if (url.startsWith("whatsapp:") || url.contains("wa.me") || url.contains("chat.whatsapp.com")
+                    || url.startsWith("tg:") || url.contains("t.me")) {
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                        view?.context?.startActivity(intent)
+                    } catch (e: Exception) {
+                        // app not installed
+                    }
+                    return true
+                }
+
+                // 3. Normal navigation stays in app
                 view?.loadUrl(url)
                 return true
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
-                // Inject JavaScript to kill window.open popups inside players
+                // Kill popups and window.open on external player pages
                 view?.evaluateJavascript(
                     """
                     (function() {
@@ -96,34 +120,64 @@ class MainActivity : AppCompatActivity() {
                     """.trimIndent(), null
                 )
             }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                // Enforce pixel-perfect mobile screen width & prevent horizontal stretch
+                view?.evaluateJavascript(
+                    """
+                    (function() {
+                        var meta = document.querySelector('meta[name="viewport"]');
+                        if (!meta) {
+                            meta = document.createElement('meta');
+                            meta.name = 'viewport';
+                            document.head.appendChild(meta);
+                        }
+                        meta.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no');
+                        document.documentElement.style.overflowX = 'hidden';
+                        document.body.style.overflowX = 'hidden';
+                    })();
+                    """.trimIndent(), null
+                )
+            }
         }
 
         webView.webChromeClient = object : WebChromeClient() {
-            // Block window.open and popup ads completely
             override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
-                // Return false drops popup window creation
                 return false
             }
 
-            // Fullscreen Video Player support
             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                if (customView != null) {
+                    callback?.onCustomViewHidden()
+                    return
+                }
                 customView = view
                 customViewCallback = callback
-                fullscreenContainer.addView(view)
-                fullscreenContainer.visibility = View.VISIBLE
                 webView.visibility = View.GONE
+                fullscreenContainer.visibility = View.VISIBLE
+                fullscreenContainer.addView(view)
+                window.decorView.systemUiVisibility = (
+                    View.SYSTEM_UI_FLAG_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                )
             }
 
             override fun onHideCustomView() {
+                if (customView == null) return
+                fullscreenContainer.removeView(customView)
                 fullscreenContainer.visibility = View.GONE
-                fullscreenContainer.removeAllViews()
                 webView.visibility = View.VISIBLE
                 customViewCallback?.onCustomViewHidden()
                 customView = null
+                customViewCallback = null
+                window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
             }
         }
     }
 
+    @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (customView != null) {
             webView.webChromeClient?.onHideCustomView()
