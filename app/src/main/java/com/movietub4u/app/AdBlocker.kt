@@ -28,8 +28,8 @@ object AdBlocker {
             }
         }
 
-        // 2. Block direct intent/app store hijacking links
-        if (lower.startsWith("intent:") || lower.startsWith("market:") || lower.startsWith("whatsapp:")) {
+        // 2. Block fake store hijacking
+        if (lower.startsWith("intent://play.google.com") || lower.startsWith("market:")) {
             return true
         }
 
