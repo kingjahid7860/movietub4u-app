@@ -5,11 +5,11 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
-import android.os.Message
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.*
 import android.widget.FrameLayout
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import java.io.ByteArrayInputStream
 
@@ -60,9 +60,9 @@ class MainActivity : AppCompatActivity() {
         s.allowFileAccess = false
         s.allowContentAccess = false
 
-        // Strict Mobile Viewport (Dashboard size fix & zoom lock)
-        s.useWideViewPort = false
-        s.loadWithOverviewMode = false
+        // 100% Mobile Phone Viewport (No desktop stretch, no dashboard zoom)
+        s.useWideViewPort = true
+        s.loadWithOverviewMode = true
         s.setSupportZoom(false)
         s.builtInZoomControls = false
         s.displayZoomControls = false
@@ -70,9 +70,19 @@ class MainActivity : AppCompatActivity() {
         s.cacheMode = WebSettings.LOAD_DEFAULT
         s.userAgentString = s.userAgentString + " Movietub4uPlayer/1.0"
 
-        // Smart Pop-up Blocker: Blocks new tab / window.open ads completely
-        s.setSupportMultipleWindows(true)
-        s.javaScriptCanOpenWindowsAutomatically = false
+        // Single WebView navigation so external links & watch site load inside app
+        s.setSupportMultipleWindows(false)
+        s.javaScriptCanOpenWindowsAutomatically = true
+
+        // File Download Handler (HubCloud / MediaFire / Direct APK / Video download)
+        webView.setDownloadListener { url, _, _, _, _ ->
+            try {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                startActivity(intent)
+            } catch (e: Exception) {
+                Toast.makeText(this, "Downloading file...", Toast.LENGTH_SHORT).show()
+            }
+        }
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
@@ -85,36 +95,21 @@ class MainActivity : AppCompatActivity() {
 
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val url = request?.url?.toString() ?: return false
-
-                // 1. Block ad redirects
-                if (AdBlocker.isAd(url)) {
-                    return true
-                }
-
-                // 2. Open WhatsApp or Telegram smoothly in their official Android apps
-                if (url.startsWith("whatsapp:") || url.contains("wa.me") || url.contains("chat.whatsapp.com")
-                    || url.startsWith("tg:") || url.contains("t.me")) {
-                    try {
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                        view?.context?.startActivity(intent)
-                    } catch (e: Exception) {
-                        // app not installed
-                    }
-                    return true
-                }
-
-                // 3. Normal navigation stays in app
-                view?.loadUrl(url)
-                return true
+                return handleUrlNavigation(view, url)
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
-                // Kill popups and window.open on external player pages
+                // Redirect window.open so Watch Online & Download buttons smoothly navigate inside app
                 view?.evaluateJavascript(
                     """
                     (function() {
-                        window.open = function() { return null; };
+                        window.open = function(u) {
+                            if (u && typeof u === 'string' && u.length > 0) {
+                                window.location.href = u;
+                            }
+                            return window;
+                        };
                         window.alert = function() { return null; };
                     })();
                     """.trimIndent(), null
@@ -123,7 +118,7 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                // Enforce pixel-perfect mobile screen width & prevent horizontal stretch
+                // Strict phone width enforcement
                 view?.evaluateJavascript(
                     """
                     (function() {
@@ -143,10 +138,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.webChromeClient = object : WebChromeClient() {
-            override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
-                return false
-            }
-
             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
                 if (customView != null) {
                     callback?.onCustomViewHidden()
@@ -175,6 +166,65 @@ class MainActivity : AppCompatActivity() {
                 window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
             }
         }
+    }
+
+    private fun handleUrlNavigation(view: WebView?, url: String): Boolean {
+        val lower = url.lowercase()
+
+        // 1. Block ad & satta redirects
+        if (AdBlocker.isAd(url)) {
+            return true
+        }
+
+        // 2. WhatsApp: open official WhatsApp app
+        if (lower.startsWith("whatsapp:") || lower.contains("wa.me") || lower.contains("chat.whatsapp.com")) {
+            try {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                startActivity(intent)
+            } catch (e: Exception) {
+                try {
+                    val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                    startActivity(browserIntent)
+                } catch (_: Exception) {}
+            }
+            return true
+        }
+
+        // 3. Telegram: open official Telegram app
+        if (lower.startsWith("tg:") || lower.contains("t.me") || lower.contains("telegram.me")) {
+            try {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                startActivity(intent)
+            } catch (e: Exception) {
+                // Telegram not installed
+            }
+            return true
+        }
+
+        // 4. Android Intent links
+        if (lower.startsWith("intent:")) {
+            try {
+                val intent = Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
+                if (intent != null) {
+                    val packageManager = packageManager
+                    val info = packageManager.resolveActivity(intent, 0)
+                    if (info != null) {
+                        startActivity(intent)
+                        return true
+                    }
+                    val fallbackUrl = intent.getStringExtra("browser_fallback_url")
+                    if (!fallbackUrl.isNullOrEmpty()) {
+                        view?.loadUrl(fallbackUrl)
+                        return true
+                    }
+                }
+            } catch (_: Exception) {}
+            return true
+        }
+
+        // 5. Watch Online, HubCloud, Movie Site — All open right inside the App with Ad-Shield active!
+        view?.loadUrl(url)
+        return true
     }
 
     @Deprecated("Deprecated in Java")
