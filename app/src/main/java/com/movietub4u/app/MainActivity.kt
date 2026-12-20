@@ -1,90 +1,227 @@
 package com.movietub4u.app
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.DownloadManager
+import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.Typeface
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.AlphaAnimation
 import android.webkit.*
-import android.widget.FrameLayout
-import android.widget.Toast
-import androidx.appcompat.app.AppCompatActivity
+import android.widget.*
 import java.io.ByteArrayInputStream
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : Activity() {
 
     private lateinit var webView: WebView
-    private var customView: View? = null
-    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
-    private lateinit var fullscreenContainer: FrameLayout
-
-    // Official Vercel Domain
+    private lateinit var rootLayout: FrameLayout
+    private lateinit var loadingOverlay: LinearLayout
     private val START_URL = "https://movietub4u.vercel.app/"
+    private var lastValidUrl: String = START_URL
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        fullscreenContainer = FrameLayout(this).apply {
-            visibility = View.GONE
-            setBackgroundColor(0xFF000000.toInt())
+        // 1. Root Container
+        rootLayout = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#0A0A0A"))
         }
 
+        // 2. WebView Configuration
         webView = WebView(this).apply {
-            layoutParams = ViewGroup.LayoutParams(
+            layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            setBackgroundColor(0xFF0A0A0A.toInt())
+            setBackgroundColor(Color.parseColor("#0A0A0A"))
         }
 
-        val root = FrameLayout(this).apply {
-            addView(webView)
-            addView(fullscreenContainer)
-        }
-        setContentView(root)
+        setupWebViewSettings()
+        setupClients()
+        setupInAppDownloader()
 
-        setupWebView()
-        webView.loadUrl(START_URL)
+        // 3. Airtel / OTT Style Animated M4U Loader
+        createLoadingOverlay()
+
+        rootLayout.addView(webView)
+        rootLayout.addView(loadingOverlay)
+        setContentView(rootLayout)
+
+        // Check Network on start
+        if (!isNetworkAvailable()) {
+            showOfflineScreen()
+        } else {
+            webView.loadUrl(START_URL)
+        }
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun setupWebView() {
+    private fun setupWebViewSettings() {
         val s = webView.settings
         s.javaScriptEnabled = true
         s.domStorageEnabled = true
         s.databaseEnabled = true
+        s.allowFileAccess = true
         s.mediaPlaybackRequiresUserGesture = false
-        s.allowFileAccess = false
-        s.allowContentAccess = false
 
-        // 100% Mobile Phone Viewport (No desktop stretch, no dashboard zoom)
+        // Mobile Viewport Fix (No 300% zoom overflow)
         s.useWideViewPort = true
         s.loadWithOverviewMode = true
         s.setSupportZoom(false)
         s.builtInZoomControls = false
         s.displayZoomControls = false
         s.textZoom = 100
-        s.cacheMode = WebSettings.LOAD_DEFAULT
-        s.userAgentString = s.userAgentString + " Movietub4uPlayer/1.0"
 
-        // Single WebView navigation so external links & watch site load inside app
+        // Security: Block Auto-Popups
+        s.javaScriptCanOpenWindowsAutomatically = false
         s.setSupportMultipleWindows(false)
-        s.javaScriptCanOpenWindowsAutomatically = true
 
-        // File Download Handler (HubCloud / MediaFire / Direct APK / Video download)
-        webView.setDownloadListener { url, _, _, _, _ ->
+        s.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+        s.userAgentString = s.userAgentString + " Movietub4uApp/2.0 MobileApp"
+
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
+    }
+
+    private fun createLoadingOverlay() {
+        loadingOverlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#0A0A0A"))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+
+            // Glowing Red Brand Text "M4U"
+            val brandLogo = TextView(context).apply {
+                text = "M4U"
+                textSize = 42f
+                setTextColor(Color.parseColor("#EF4444"))
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setShadowLayer(24f, 0f, 0f, Color.parseColor("#DC2626"))
+            }
+
+            // Subtitle
+            val subText = TextView(context).apply {
+                text = "MOVIETUB4U PLAYER"
+                textSize = 12f
+                setTextColor(Color.parseColor("#F59E0B"))
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                letterSpacing = 0.25f
+                setPadding(0, 8, 0, 24)
+            }
+
+            // Red Spinner
+            val spinner = ProgressBar(context).apply {
+                indeterminateDrawable?.setTint(Color.parseColor("#EF4444"))
+            }
+
+            addView(brandLogo)
+            addView(subText)
+            addView(spinner)
+        }
+    }
+
+    private fun showLoading() {
+        loadingOverlay.visibility = View.VISIBLE
+        loadingOverlay.alpha = 1f
+    }
+
+    private fun hideLoading() {
+        val fadeOut = AlphaAnimation(1f, 0f).apply {
+            duration = 250
+            fillAfter = true
+        }
+        loadingOverlay.startAnimation(fadeOut)
+        Handler(Looper.getMainLooper()).postDelayed({
+            loadingOverlay.visibility = View.GONE
+        }, 250)
+    }
+
+    private fun setupInAppDownloader() {
+        webView.setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
+            // In-App Background Download with Android DownloadManager (No Chrome exit!)
             try {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                startActivity(intent)
+                if (AdBlocker.isAd(url)) {
+                    Toast.makeText(this, "Ad link blocked", Toast.LENGTH_SHORT).show()
+                    return@setDownloadListener
+                }
+
+                val filename = URLUtil.guessFileName(url, contentDisposition, mimetype)
+                val request = DownloadManager.Request(Uri.parse(url)).apply {
+                    setTitle(filename)
+                    setDescription("Downloading from Movietub4u...")
+                    setMimeType(mimetype)
+                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "Movietub4u/$filename")
+
+                    // Preserve Cookies and Referer to fix Pixeldrain "hotlinking" errors!
+                    val cookies = CookieManager.getInstance().getCookie(url)
+                    if (!cookies.isNullOrEmpty()) addRequestHeader("Cookie", cookies)
+                    addRequestHeader("User-Agent", userAgent)
+                    addRequestHeader("Referer", webView.url ?: START_URL)
+                }
+
+                val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                dm.enqueue(request)
+                Toast.makeText(this, "📥 Downloading started in background: $filename", Toast.LENGTH_LONG).show()
             } catch (e: Exception) {
-                Toast.makeText(this, "Downloading file...", Toast.LENGTH_SHORT).show()
+                // Fallback to browser if system service restricted
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                } catch (_: Exception) {}
             }
         }
+    }
 
+    private fun setupClients() {
         webView.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                showLoading()
+                url?.let {
+                    if (!AdBlocker.isAd(it)) lastValidUrl = it
+                }
+                view?.evaluateJavascript(AdBlocker.AD_STRIPPER_JS, null)
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                hideLoading()
+                // Inject Ad-Stripper & lock viewport
+                view?.evaluateJavascript(AdBlocker.AD_STRIPPER_JS, null)
+                view?.evaluateJavascript(
+                    """
+                    (function() {
+                        var m = document.querySelector('meta[name="viewport"]');
+                        if (!m) {
+                            m = document.createElement('meta');
+                            m.name = 'viewport';
+                            document.head.appendChild(m);
+                        }
+                        m.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no';
+                        document.documentElement.style.overflowX = 'hidden';
+                        document.body.style.overflowX = 'hidden';
+                    })();
+                    """.trimIndent(), null
+                )
+            }
+
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                 val url = request?.url?.toString() ?: return null
                 if (AdBlocker.isAd(url)) {
@@ -98,141 +235,117 @@ class MainActivity : AppCompatActivity() {
                 return handleUrlNavigation(view, url)
             }
 
-            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                super.onPageStarted(view, url, favicon)
-                // Redirect window.open so Watch Online & Download buttons smoothly navigate inside app
-                view?.evaluateJavascript(
-                    """
-                    (function() {
-                        window.open = function(u) {
-                            if (u && typeof u === 'string' && u.length > 0) {
-                                window.location.href = u;
-                            }
-                            return window;
-                        };
-                        window.alert = function() { return null; };
-                    })();
-                    """.trimIndent(), null
-                )
+            @Deprecated("Deprecated in Java")
+            override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                if (url == null) return false
+                return handleUrlNavigation(view, url)
             }
 
-            override fun onPageFinished(view: WebView?, url: String?) {
-                super.onPageFinished(view, url)
-                // Strict phone width enforcement
-                view?.evaluateJavascript(
-                    """
-                    (function() {
-                        var meta = document.querySelector('meta[name="viewport"]');
-                        if (!meta) {
-                            meta = document.createElement('meta');
-                            meta.name = 'viewport';
-                            document.head.appendChild(meta);
-                        }
-                        meta.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no');
-                        document.documentElement.style.overflowX = 'hidden';
-                        document.body.style.overflowX = 'hidden';
-                    })();
-                    """.trimIndent(), null
-                )
+            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                if (request?.isForMainFrame == true && !isNetworkAvailable()) {
+                    showOfflineScreen()
+                }
             }
         }
 
         webView.webChromeClient = object : WebChromeClient() {
-            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                if (customView != null) {
-                    callback?.onCustomViewHidden()
-                    return
-                }
-                customView = view
-                customViewCallback = callback
-                webView.visibility = View.GONE
-                fullscreenContainer.visibility = View.VISIBLE
-                fullscreenContainer.addView(view)
-                window.decorView.systemUiVisibility = (
-                    View.SYSTEM_UI_FLAG_FULLSCREEN
-                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                    or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                )
-            }
-
-            override fun onHideCustomView() {
-                if (customView == null) return
-                fullscreenContainer.removeView(customView)
-                fullscreenContainer.visibility = View.GONE
-                webView.visibility = View.VISIBLE
-                customViewCallback?.onCustomViewHidden()
-                customView = null
-                customViewCallback = null
-                window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                if (newProgress > 70) hideLoading()
             }
         }
     }
 
     private fun handleUrlNavigation(view: WebView?, url: String): Boolean {
-        val lower = url.lowercase()
-
-        // 1. Block ad & satta redirects
+        // 1. Strict Ad Filter
         if (AdBlocker.isAd(url)) {
-            return true
+            return true // Cancel navigation
         }
 
-        // 2. WhatsApp: open official WhatsApp app
-        if (lower.startsWith("whatsapp:") || lower.contains("wa.me") || lower.contains("chat.whatsapp.com")) {
+        // 2. WhatsApp Direct
+        if (url.startsWith("whatsapp:") || url.contains("wa.me") || url.contains("chat.whatsapp.com")) {
             try {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                startActivity(intent)
-            } catch (e: Exception) {
-                try {
-                    val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                    startActivity(browserIntent)
-                } catch (_: Exception) {}
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            } catch (_: Exception) {
+                Toast.makeText(this, "WhatsApp is not installed", Toast.LENGTH_SHORT).show()
             }
             return true
         }
 
-        // 3. Telegram: open official Telegram app
-        if (lower.startsWith("tg:") || lower.contains("t.me") || lower.contains("telegram.me")) {
+        // 3. Telegram Direct
+        if (url.startsWith("tg:") || url.contains("t.me") || url.contains("telegram.me")) {
             try {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                startActivity(intent)
-            } catch (e: Exception) {
-                // Telegram not installed
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            } catch (_: Exception) {
+                Toast.makeText(this, "Telegram is not installed", Toast.LENGTH_SHORT).show()
             }
             return true
         }
 
-        // 4. Android Intent links
-        if (lower.startsWith("intent:")) {
-            try {
-                val intent = Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
-                if (intent != null) {
-                    val packageManager = packageManager
-                    val info = packageManager.resolveActivity(intent, 0)
-                    if (info != null) {
-                        startActivity(intent)
-                        return true
-                    }
-                    val fallbackUrl = intent.getStringExtra("browser_fallback_url")
-                    if (!fallbackUrl.isNullOrEmpty()) {
-                        view?.loadUrl(fallbackUrl)
-                        return true
-                    }
-                }
-            } catch (_: Exception) {}
+        // 4. In-App Video or Direct Downloads
+        val lower = url.lowercase()
+        if (lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.endsWith(".zip") || lower.endsWith(".7z")) {
+            webView.downloadListener?.onDownloadStart(url, webView.settings.userAgentString, "", "", 0)
             return true
         }
 
-        // 5. Watch Online, HubCloud, Movie Site — All open right inside the App with Ad-Shield active!
+        // Otherwise load safely inside our Ad-Shielded App
         view?.loadUrl(url)
         return true
     }
 
+    private fun showOfflineScreen() {
+        hideLoading()
+        val offlineHtml = """
+            <!DOCTYPE html>
+            <html>
+            <head>
+                <meta name="viewport" content="width=device-width, initial-scale=1.0">
+                <style>
+                    body { background: #0A0A0A; color: #FFF; font-family: sans-serif; text-align: center; padding: 40px 20px; }
+                    .logo { color: #EF4444; font-size: 38px; font-weight: 900; letter-spacing: 2px; }
+                    .status { color: #F59E0B; font-size: 18px; font-weight: bold; margin-top: 10px; }
+                    p { color: #888; font-size: 13px; line-height: 1.5; margin: 15px 0 30px; }
+                    .btn { display: block; width: 100%; max-width: 280px; margin: 12px auto; padding: 14px; border-radius: 12px; font-weight: bold; font-size: 14px; text-decoration: none; border: none; cursor: pointer; }
+                    .btn-dl { background: #EF4444; color: #FFF; box-shadow: 0 0 15px rgba(239,68,68,0.5); }
+                    .btn-retry { background: #222; color: #FFF; border: 1px solid #444; }
+                </style>
+            </head>
+            <body>
+                <div class="logo">M4U</div>
+                <div class="status">⚡ YOU ARE OFFLINE</div>
+                <p>Internet connection nahi mil raha hai.<br>Aap apni pehle se download ki gayi movies dekh sakte hain.</p>
+                
+                <button class="btn btn-dl" onclick="window.location.href='content://media/external/downloads'">📂 MY DOWNLOADS</button>
+                <button class="btn btn-retry" onclick="window.location.reload()">🔄 RETRY CONNECTION</button>
+            </body>
+            </html>
+        """.trimIndent()
+
+        webView.loadDataWithBaseURL(null, offlineHtml, "text/html", "UTF-8", null)
+    }
+
+    private fun isNetworkAvailable(): Boolean {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val net = cm.activeNetwork ?: return false
+            val cap = cm.getNetworkCapabilities(net) ?: return false
+            cap.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } else {
+            @Suppress("DEPRECATION")
+            cm.activeNetworkInfo?.isConnected == true
+        }
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (customView != null) {
-            webView.webChromeClient?.onHideCustomView()
-        } else if (webView.canGoBack()) {
-            webView.goBack()
+        if (webView.canGoBack()) {
+            val cur = webView.url ?: ""
+            // If trapped on ad or foreign page, jump straight back to our app home!
+            if (!cur.contains("movietub4u") && !cur.contains("vercel.app")) {
+                webView.loadUrl(lastValidUrl)
+            } else {
+                webView.goBack()
+            }
         } else {
             super.onBackPressed()
         }
