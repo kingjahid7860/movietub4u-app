@@ -41,41 +41,44 @@ class MainActivity : Activity() {
     private lateinit var rootLayout: FrameLayout
     private lateinit var loadingOverlay: LinearLayout
     private val START_URL = "https://movietub4u.vercel.app/"
-    private var lastValidUrl: String = START_URL
+    private var lastSafeInternalUrl: String = START_URL
+    private val handler = Handler(Looper.getMainLooper())
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // 1. Root Container
+        // 1. AMOLED Dark Root Container
         rootLayout = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#0A0A0A"))
         }
 
-        // 2. WebView Configuration
+        // 2. Hardware Accelerated WebView
         webView = WebView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
             setBackgroundColor(Color.parseColor("#0A0A0A"))
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
         }
 
         setupWebViewSettings()
         setupClients()
         setupInAppDownloader()
 
-        // 3. Airtel / OTT Style Animated M4U Loader
+        // 3. Branded M4U Animated Loader
         createLoadingOverlay()
 
         rootLayout.addView(webView)
         rootLayout.addView(loadingOverlay)
         setContentView(rootLayout)
 
-        // Check Network on start
+        // Check Connection
         if (!isNetworkAvailable()) {
             showOfflineScreen()
         } else {
+            showLoading()
             webView.loadUrl(START_URL)
         }
     }
@@ -88,7 +91,7 @@ class MainActivity : Activity() {
         s.allowFileAccess = true
         s.mediaPlaybackRequiresUserGesture = false
 
-        // Mobile Viewport Lock (No 300% zoom overflow)
+        // Lock Viewport to 100% Mobile (No 300% zoom overflow)
         s.useWideViewPort = true
         s.loadWithOverviewMode = true
         s.setSupportZoom(false)
@@ -96,12 +99,12 @@ class MainActivity : Activity() {
         s.displayZoomControls = false
         s.textZoom = 100
 
-        // Security: Block Auto-Popups
+        // Security: Block Auto Popups
         s.javaScriptCanOpenWindowsAutomatically = false
         s.setSupportMultipleWindows(false)
 
         s.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-        s.userAgentString = s.userAgentString + " Movietub4uApp/2.0 MobileApp"
+        s.userAgentString = s.userAgentString + " Movietub4uApp/3.0 Mobile"
 
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
@@ -117,14 +120,13 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
 
-            // Glowing Red Brand Text "M4U"
+            // Red Brand Logo "M4U"
             val brandLogo = TextView(context).apply {
                 text = "M4U"
-                textSize = 42f
+                textSize = 44f
                 setTextColor(Color.parseColor("#EF4444"))
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
-                setShadowLayer(24f, 0f, 0f, Color.parseColor("#DC2626"))
             }
 
             // Subtitle
@@ -138,7 +140,7 @@ class MainActivity : Activity() {
                 setPadding(0, 8, 0, 24)
             }
 
-            // Red Spinner
+            // Spinner Ring
             val spinner = ProgressBar(context).apply {
                 indeterminateDrawable?.setTint(Color.parseColor("#EF4444"))
             }
@@ -152,23 +154,28 @@ class MainActivity : Activity() {
     private fun showLoading() {
         loadingOverlay.visibility = View.VISIBLE
         loadingOverlay.alpha = 1f
+
+        // Safety timeout: Auto-hide after 1.5s so screen is NEVER frozen black
+        handler.removeCallbacksAndMessages(null)
+        handler.postDelayed({ hideLoading() }, 1500)
     }
 
     private fun hideLoading() {
+        if (loadingOverlay.visibility == View.GONE) return
         val fadeOut = AlphaAnimation(1f, 0f).apply {
-            duration = 250
+            duration = 200
             fillAfter = true
         }
         loadingOverlay.startAnimation(fadeOut)
-        Handler(Looper.getMainLooper()).postDelayed({
+        handler.postDelayed({
             loadingOverlay.visibility = View.GONE
-        }, 250)
+        }, 200)
     }
 
     private fun downloadFile(url: String, userAgent: String? = null, contentDisposition: String? = null, mimetype: String? = null) {
         try {
             if (AdBlocker.isAd(url)) {
-                Toast.makeText(this, "Ad link blocked", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Ad blocked", Toast.LENGTH_SHORT).show()
                 return
             }
 
@@ -180,6 +187,7 @@ class MainActivity : Activity() {
                 setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "Movietub4u/$filename")
 
+                // Pass cookies and referer so Pixeldrain/Cloud hosts don't throw hotlink error
                 val cookies = CookieManager.getInstance().getCookie(url)
                 if (!cookies.isNullOrEmpty()) addRequestHeader("Cookie", cookies)
                 if (!userAgent.isNullOrEmpty()) addRequestHeader("User-Agent", userAgent)
@@ -188,11 +196,13 @@ class MainActivity : Activity() {
 
             val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
             dm.enqueue(request)
-            Toast.makeText(this, "📥 Downloading started: $filename", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "📥 Download started: $filename", Toast.LENGTH_LONG).show()
         } catch (e: Exception) {
             try {
                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+                Toast.makeText(this, "Download error", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -206,9 +216,8 @@ class MainActivity : Activity() {
         webView.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                 super.onPageStarted(view, url, favicon)
-                showLoading()
                 url?.let {
-                    if (!AdBlocker.isAd(it)) lastValidUrl = it
+                    if (isInternalUrl(it)) lastSafeInternalUrl = it
                 }
                 view?.evaluateJavascript(AdBlocker.AD_STRIPPER_JS, null)
             }
@@ -217,6 +226,7 @@ class MainActivity : Activity() {
                 super.onPageFinished(view, url)
                 hideLoading()
                 view?.evaluateJavascript(AdBlocker.AD_STRIPPER_JS, null)
+                // Viewport guarantee
                 view?.evaluateJavascript(
                     """
                     (function() {
@@ -262,9 +272,15 @@ class MainActivity : Activity() {
 
         webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                if (newProgress > 70) hideLoading()
+                if (newProgress > 65) hideLoading()
             }
         }
+    }
+
+    private fun isInternalUrl(url: String): Boolean {
+        return url.contains("movietub4u.vercel.app") || 
+               url.contains("movietub4u.lovable.app") || 
+               url.contains("movietub4u")
     }
 
     private fun handleUrlNavigation(view: WebView?, url: String): Boolean {
@@ -295,12 +311,17 @@ class MainActivity : Activity() {
 
         // 4. In-App Direct Video/Archive Downloads
         val lower = url.lowercase()
-        if (lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.endsWith(".zip") || lower.endsWith(".7z")) {
+        if (lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.endsWith(".zip") || lower.endsWith(".7z") || lower.endsWith(".rar")) {
             downloadFile(url, webView.settings.userAgentString)
             return true
         }
 
-        // Otherwise load safely inside our Ad-Shielded App
+        // 5. Internal Website Navigation (Fast SPA Transition - No Black Screen!)
+        if (isInternalUrl(url)) {
+            return false
+        }
+
+        // 6. External Safe Links (Watch Players, File Hosts)
         view?.loadUrl(url)
         return true
     }
@@ -326,7 +347,6 @@ class MainActivity : Activity() {
                 <div class="logo">M4U</div>
                 <div class="status">⚡ YOU ARE OFFLINE</div>
                 <p>Internet connection nahi mil raha hai.<br>Aap apni pehle se download ki gayi movies dekh sakte hain.</p>
-
                 <button class="btn btn-dl" onclick="window.location.href='content://media/external/downloads'">📂 MY DOWNLOADS</button>
                 <button class="btn btn-retry" onclick="window.location.reload()">🔄 RETRY CONNECTION</button>
             </body>
@@ -351,13 +371,12 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (webView.canGoBack()) {
-            val cur = webView.url ?: ""
-            if (!cur.contains("movietub4u") && !cur.contains("vercel.app")) {
-                webView.loadUrl(lastValidUrl)
-            } else {
-                webView.goBack()
-            }
+        val cur = webView.url ?: ""
+        // If user is trapped on an external ad or spam site, escape directly back to Movietub4u!
+        if (!isInternalUrl(cur)) {
+            webView.loadUrl(lastSafeInternalUrl)
+        } else if (webView.canGoBack()) {
+            webView.goBack()
         } else {
             super.onBackPressed()
         }
