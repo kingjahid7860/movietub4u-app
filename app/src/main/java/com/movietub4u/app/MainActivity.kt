@@ -19,8 +19,20 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.AlphaAnimation
-import android.webkit.*
-import android.widget.*
+import android.webkit.CookieManager
+import android.webkit.URLUtil
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
 import java.io.ByteArrayInputStream
 
 class MainActivity : Activity() {
@@ -76,7 +88,7 @@ class MainActivity : Activity() {
         s.allowFileAccess = true
         s.mediaPlaybackRequiresUserGesture = false
 
-        // Mobile Viewport Fix (No 300% zoom overflow)
+        // Mobile Viewport Lock (No 300% zoom overflow)
         s.useWideViewPort = true
         s.loadWithOverviewMode = true
         s.setSupportZoom(false)
@@ -153,39 +165,40 @@ class MainActivity : Activity() {
         }, 250)
     }
 
+    private fun downloadFile(url: String, userAgent: String? = null, contentDisposition: String? = null, mimetype: String? = null) {
+        try {
+            if (AdBlocker.isAd(url)) {
+                Toast.makeText(this, "Ad link blocked", Toast.LENGTH_SHORT).show()
+                return
+            }
+
+            val filename = URLUtil.guessFileName(url, contentDisposition, mimetype)
+            val request = DownloadManager.Request(Uri.parse(url)).apply {
+                setTitle(filename)
+                setDescription("Downloading from Movietub4u...")
+                if (!mimetype.isNullOrEmpty()) setMimeType(mimetype)
+                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "Movietub4u/$filename")
+
+                val cookies = CookieManager.getInstance().getCookie(url)
+                if (!cookies.isNullOrEmpty()) addRequestHeader("Cookie", cookies)
+                if (!userAgent.isNullOrEmpty()) addRequestHeader("User-Agent", userAgent)
+                addRequestHeader("Referer", webView.url ?: START_URL)
+            }
+
+            val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            dm.enqueue(request)
+            Toast.makeText(this, "📥 Downloading started: $filename", Toast.LENGTH_LONG).show()
+        } catch (e: Exception) {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            } catch (_: Exception) {}
+        }
+    }
+
     private fun setupInAppDownloader() {
         webView.setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
-            // In-App Background Download with Android DownloadManager (No Chrome exit!)
-            try {
-                if (AdBlocker.isAd(url)) {
-                    Toast.makeText(this, "Ad link blocked", Toast.LENGTH_SHORT).show()
-                    return@setDownloadListener
-                }
-
-                val filename = URLUtil.guessFileName(url, contentDisposition, mimetype)
-                val request = DownloadManager.Request(Uri.parse(url)).apply {
-                    setTitle(filename)
-                    setDescription("Downloading from Movietub4u...")
-                    setMimeType(mimetype)
-                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "Movietub4u/$filename")
-
-                    // Preserve Cookies and Referer to fix Pixeldrain "hotlinking" errors!
-                    val cookies = CookieManager.getInstance().getCookie(url)
-                    if (!cookies.isNullOrEmpty()) addRequestHeader("Cookie", cookies)
-                    addRequestHeader("User-Agent", userAgent)
-                    addRequestHeader("Referer", webView.url ?: START_URL)
-                }
-
-                val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-                dm.enqueue(request)
-                Toast.makeText(this, "📥 Downloading started in background: $filename", Toast.LENGTH_LONG).show()
-            } catch (e: Exception) {
-                // Fallback to browser if system service restricted
-                try {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                } catch (_: Exception) {}
-            }
+            downloadFile(url, userAgent, contentDisposition, mimetype)
         }
     }
 
@@ -203,7 +216,6 @@ class MainActivity : Activity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 hideLoading()
-                // Inject Ad-Stripper & lock viewport
                 view?.evaluateJavascript(AdBlocker.AD_STRIPPER_JS, null)
                 view?.evaluateJavascript(
                     """
@@ -258,7 +270,7 @@ class MainActivity : Activity() {
     private fun handleUrlNavigation(view: WebView?, url: String): Boolean {
         // 1. Strict Ad Filter
         if (AdBlocker.isAd(url)) {
-            return true // Cancel navigation
+            return true
         }
 
         // 2. WhatsApp Direct
@@ -281,10 +293,10 @@ class MainActivity : Activity() {
             return true
         }
 
-        // 4. In-App Video or Direct Downloads
+        // 4. In-App Direct Video/Archive Downloads
         val lower = url.lowercase()
         if (lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.endsWith(".zip") || lower.endsWith(".7z")) {
-            webView.downloadListener?.onDownloadStart(url, webView.settings.userAgentString, "", "", 0)
+            downloadFile(url, webView.settings.userAgentString)
             return true
         }
 
@@ -314,7 +326,7 @@ class MainActivity : Activity() {
                 <div class="logo">M4U</div>
                 <div class="status">⚡ YOU ARE OFFLINE</div>
                 <p>Internet connection nahi mil raha hai.<br>Aap apni pehle se download ki gayi movies dekh sakte hain.</p>
-                
+
                 <button class="btn btn-dl" onclick="window.location.href='content://media/external/downloads'">📂 MY DOWNLOADS</button>
                 <button class="btn btn-retry" onclick="window.location.reload()">🔄 RETRY CONNECTION</button>
             </body>
@@ -336,11 +348,11 @@ class MainActivity : Activity() {
         }
     }
 
+    @Suppress("DEPRECATION")
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (webView.canGoBack()) {
             val cur = webView.url ?: ""
-            // If trapped on ad or foreign page, jump straight back to our app home!
             if (!cur.contains("movietub4u") && !cur.contains("vercel.app")) {
                 webView.loadUrl(lastValidUrl)
             } else {
