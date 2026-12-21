@@ -210,10 +210,10 @@ class MainActivity : Activity() {
             val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
             dm.enqueue(request)
             Toast.makeText(this, "📥 Download started: $filename", Toast.LENGTH_LONG).show()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             try {
                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 Toast.makeText(this, "Download error", Toast.LENGTH_SHORT).show()
             }
         }
@@ -306,7 +306,7 @@ class MainActivity : Activity() {
         if (url.startsWith("whatsapp:") || url.contains("wa.me") || url.contains("chat.whatsapp.com")) {
             try {
                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 Toast.makeText(this, "WhatsApp is not installed", Toast.LENGTH_SHORT).show()
             }
             return true
@@ -316,7 +316,7 @@ class MainActivity : Activity() {
         if (url.startsWith("tg:") || url.contains("t.me") || url.contains("telegram.me")) {
             try {
                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 Toast.makeText(this, "Telegram is not installed", Toast.LENGTH_SHORT).show()
             }
             return true
