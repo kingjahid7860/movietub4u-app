@@ -19,15 +19,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.AlphaAnimation
-import android.webkit.CookieManager
-import android.webkit.URLUtil
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
+import android.webkit.*
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -91,7 +83,7 @@ class MainActivity : Activity() {
         s.allowFileAccess = true
         s.mediaPlaybackRequiresUserGesture = false
 
-        // Lock Viewport to 100% Mobile (No 300% zoom overflow)
+        // Mobile Viewport Fix (Strict 100% Mobile Phone Fit)
         s.useWideViewPort = true
         s.loadWithOverviewMode = true
         s.setSupportZoom(false)
@@ -99,8 +91,8 @@ class MainActivity : Activity() {
         s.displayZoomControls = false
         s.textZoom = 100
 
-        // Security: Block Auto Popups
-        s.javaScriptCanOpenWindowsAutomatically = false
+        // Enable Windows so Watch & Downloads can navigate smoothly
+        s.javaScriptCanOpenWindowsAutomatically = true
         s.setSupportMultipleWindows(false)
 
         s.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
@@ -120,7 +112,6 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
 
-            // Red Brand Logo "M4U"
             val brandLogo = TextView(context).apply {
                 text = "M4U"
                 textSize = 44f
@@ -129,7 +120,6 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
             }
 
-            // Subtitle
             val subText = TextView(context).apply {
                 text = "MOVIETUB4U PLAYER"
                 textSize = 12f
@@ -140,7 +130,6 @@ class MainActivity : Activity() {
                 setPadding(0, 8, 0, 24)
             }
 
-            // Spinner Ring
             val spinner = ProgressBar(context).apply {
                 indeterminateDrawable?.setTint(Color.parseColor("#EF4444"))
             }
@@ -155,7 +144,7 @@ class MainActivity : Activity() {
         loadingOverlay.visibility = View.VISIBLE
         loadingOverlay.alpha = 1f
 
-        // Safety timeout: Auto-hide after 1.5s so screen is NEVER frozen black
+        // Safety timeout: Auto-hide after 1.5s so screen is NEVER stuck black
         handler.removeCallbacksAndMessages(null)
         handler.postDelayed({ hideLoading() }, 1500)
     }
@@ -175,7 +164,7 @@ class MainActivity : Activity() {
     private fun downloadFile(url: String, userAgent: String? = null, contentDisposition: String? = null, mimetype: String? = null) {
         try {
             if (AdBlocker.isAd(url)) {
-                Toast.makeText(this, "Ad blocked", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Ad link blocked", Toast.LENGTH_SHORT).show()
                 return
             }
 
@@ -187,7 +176,7 @@ class MainActivity : Activity() {
                 setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "Movietub4u/$filename")
 
-                // Pass cookies and referer so Pixeldrain/Cloud hosts don't throw hotlink error
+                // Pass cookies and referer so hosts like Pixeldrain don't throw hotlink error
                 val cookies = CookieManager.getInstance().getCookie(url)
                 if (!cookies.isNullOrEmpty()) addRequestHeader("Cookie", cookies)
                 if (!userAgent.isNullOrEmpty()) addRequestHeader("User-Agent", userAgent)
@@ -197,7 +186,7 @@ class MainActivity : Activity() {
             val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
             dm.enqueue(request)
             Toast.makeText(this, "📥 Download started: $filename", Toast.LENGTH_LONG).show()
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             try {
                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
             } catch (_: Exception) {
@@ -219,14 +208,14 @@ class MainActivity : Activity() {
                 url?.let {
                     if (isInternalUrl(it)) lastSafeInternalUrl = it
                 }
-                view?.evaluateJavascript(AdBlocker.AD_STRIPPER_JS, null)
+                view?.evaluateJavascript(AdBlocker.AD_SHIELD_JS, null)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 hideLoading()
-                view?.evaluateJavascript(AdBlocker.AD_STRIPPER_JS, null)
-                // Viewport guarantee
+                view?.evaluateJavascript(AdBlocker.AD_SHIELD_JS, null)
+                // Viewport guarantee: no horizontal overflow
                 view?.evaluateJavascript(
                     """
                     (function() {
@@ -278,8 +267,8 @@ class MainActivity : Activity() {
     }
 
     private fun isInternalUrl(url: String): Boolean {
-        return url.contains("movietub4u.vercel.app") || 
-               url.contains("movietub4u.lovable.app") || 
+        return url.contains("movietub4u.vercel.app") ||
+               url.contains("movietub4u.lovable.app") ||
                url.contains("movietub4u")
     }
 
@@ -316,12 +305,12 @@ class MainActivity : Activity() {
             return true
         }
 
-        // 5. Internal Website Navigation (Fast SPA Transition - No Black Screen!)
+        // 5. Internal Website Navigation
         if (isInternalUrl(url)) {
             return false
         }
 
-        // 6. External Safe Links (Watch Players, File Hosts)
+        // 6. Watch Player & External File Host Links
         view?.loadUrl(url)
         return true
     }
@@ -332,27 +321,109 @@ class MainActivity : Activity() {
             <!DOCTYPE html>
             <html>
             <head>
-                <meta name="viewport" content="width=device-width, initial-scale=1.0">
+                <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
                 <style>
-                    body { background: #0A0A0A; color: #FFF; font-family: sans-serif; text-align: center; padding: 40px 20px; }
-                    .logo { color: #EF4444; font-size: 38px; font-weight: 900; letter-spacing: 2px; }
-                    .status { color: #F59E0B; font-size: 18px; font-weight: bold; margin-top: 10px; }
-                    p { color: #888; font-size: 13px; line-height: 1.5; margin: 15px 0 30px; }
-                    .btn { display: block; width: 100%; max-width: 280px; margin: 12px auto; padding: 14px; border-radius: 12px; font-weight: bold; font-size: 14px; text-decoration: none; border: none; cursor: pointer; }
-                    .btn-dl { background: #EF4444; color: #FFF; box-shadow: 0 0 15px rgba(239,68,68,0.5); }
-                    .btn-retry { background: #222; color: #FFF; border: 1px solid #444; }
+                    * { margin: 0; padding: 0; box-sizing: border-box; }
+                    body {
+                        background: #0A0A0A;
+                        color: #FFFFFF;
+                        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+                        min-height: 100vh;
+                        display: flex;
+                        flex-direction: column;
+                        align-items: center;
+                        justify-content: center;
+                        padding: 24px 20px;
+                        text-align: center;
+                    }
+                    .logo {
+                        font-size: 52px;
+                        font-weight: 900;
+                        color: #EF4444;
+                        letter-spacing: 2px;
+                        text-shadow: 0 0 25px rgba(239, 68, 68, 0.7);
+                        margin-bottom: 4px;
+                    }
+                    .tag {
+                        font-size: 11px;
+                        font-weight: 800;
+                        color: #F59E0B;
+                        letter-spacing: 3px;
+                        margin-bottom: 24px;
+                    }
+                    .card {
+                        background: #141414;
+                        border: 1px solid #262626;
+                        border-radius: 16px;
+                        padding: 20px;
+                        width: 100%;
+                        max-width: 320px;
+                        margin-bottom: 24px;
+                    }
+                    .status {
+                        font-size: 15px;
+                        font-weight: 700;
+                        color: #FFF;
+                        margin-bottom: 8px;
+                    }
+                    p {
+                        font-size: 12px;
+                        color: #888;
+                        line-height: 1.5;
+                    }
+                    .btn {
+                        display: block;
+                        width: 100%;
+                        max-width: 320px;
+                        padding: 14px 18px;
+                        border-radius: 12px;
+                        font-size: 13px;
+                        font-weight: 800;
+                        text-transform: uppercase;
+                        letter-spacing: 1px;
+                        border: none;
+                        cursor: pointer;
+                        margin-bottom: 12px;
+                    }
+                    .btn-dl {
+                        background: linear-gradient(135deg, #DC2626, #EF4444);
+                        color: #FFF;
+                        box-shadow: 0 4px 18px rgba(239,68,68,0.5);
+                    }
+                    .btn-retry {
+                        background: #1F1F1F;
+                        color: #DDD;
+                        border: 1px solid #333;
+                    }
+                    .footer {
+                        margin-top: 20px;
+                        font-size: 10px;
+                        color: #555;
+                        letter-spacing: 1px;
+                    }
                 </style>
             </head>
             <body>
                 <div class="logo">M4U</div>
-                <div class="status">⚡ YOU ARE OFFLINE</div>
-                <p>Internet connection nahi mil raha hai.<br>Aap apni pehle se download ki gayi movies dekh sakte hain.</p>
-                <button class="btn btn-dl" onclick="window.location.href='content://media/external/downloads'">📂 MY DOWNLOADS</button>
-                <button class="btn btn-retry" onclick="window.location.reload()">🔄 RETRY CONNECTION</button>
+                <div class="tag">OFFLINE PROFILE & PLAYER</div>
+
+                <div class="card">
+                    <div class="status">⚡ NO INTERNET DETECTED</div>
+                    <p>Internet connection nahi mil raha hai.<br>Aap apni pehle se download ki gayi movies dekh sakte hain.</p>
+                </div>
+
+                <button class="btn btn-dl" onclick="window.location.href='content://media/external/downloads'">
+                    📂 OPEN MY DOWNLOADS
+                </button>
+
+                <button class="btn btn-retry" onclick="window.location.reload()">
+                    🔄 RETRY CONNECTION
+                </button>
+
+                <div class="footer">MOVIETUB4U v3.0 • AD-SHIELD ACTIVE</div>
             </body>
             </html>
         """.trimIndent()
-
         webView.loadDataWithBaseURL(null, offlineHtml, "text/html", "UTF-8", null)
     }
 
@@ -368,15 +439,16 @@ class MainActivity : Activity() {
         }
     }
 
-    @Suppress("DEPRECATION")
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        val cur = webView.url ?: ""
-        // If user is trapped on an external ad or spam site, escape directly back to Movietub4u!
-        if (!isInternalUrl(cur)) {
-            webView.loadUrl(lastSafeInternalUrl)
-        } else if (webView.canGoBack()) {
-            webView.goBack()
+        if (webView.canGoBack()) {
+            val cur = webView.url ?: ""
+            // If on external player or file-host, jump straight back to website
+            if (!isInternalUrl(cur)) {
+                webView.loadUrl(lastSafeInternalUrl)
+            } else {
+                webView.goBack()
+            }
         } else {
             super.onBackPressed()
         }
