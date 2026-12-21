@@ -163,7 +163,7 @@ object FilterEngine {
                     ok = true
                 }
                 conn.disconnect()
-            } catch (_: Exception) {
+            } catch (e: Exception) {
             }
         }
         return ok
