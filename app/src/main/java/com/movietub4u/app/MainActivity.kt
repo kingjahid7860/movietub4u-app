@@ -26,6 +26,8 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import java.io.ByteArrayInputStream
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 
 class MainActivity : Activity() {
 
@@ -55,7 +57,9 @@ class MainActivity : Activity() {
             setLayerType(View.LAYER_TYPE_HARDWARE, null)
         }
 
+        FilterEngine.load(this)
         setupWebViewSettings()
+        installDocumentStartShield()
         setupClients()
         setupInAppDownloader()
 
@@ -92,7 +96,7 @@ class MainActivity : Activity() {
         s.textZoom = 100
 
         // Enable Windows so Watch & Downloads can navigate smoothly
-        s.javaScriptCanOpenWindowsAutomatically = true
+        s.javaScriptCanOpenWindowsAutomatically = false
         s.setSupportMultipleWindows(false)
 
         s.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
@@ -100,6 +104,26 @@ class MainActivity : Activity() {
 
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
+    }
+
+    // Ad-shield JS ko page ke bilkul start par inject karo (popups se pehle)
+    private fun installDocumentStartShield() {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            WebViewCompat.addDocumentStartJavascript(webView, AdBlocker.AD_SHIELD_JS, setOf("*"))
+        }
+    }
+
+    // DEBUG: Volume Up dabane par last blocked hosts Toast me dikhte hain
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {
+        if (AdBlocker.DEBUG && keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP) {
+            val list = AdBlocker.recentBlocked()
+            Toast.makeText(
+                this,
+                if (list.isEmpty()) "Abhi tak kuch block nahi hua" else list.joinToString("\n"),
+                Toast.LENGTH_LONG
+            ).show()
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     private fun createLoadingOverlay() {
@@ -234,9 +258,9 @@ class MainActivity : Activity() {
             }
 
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                val url = request?.url?.toString() ?: return null
-                if (AdBlocker.isAd(url)) {
-                    return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream("".toByteArray()))
+                val req = request ?: return null
+                if (!req.isForMainFrame && AdBlocker.shouldBlock(req.url.toString(), req.url.host)) {
+                    return AdBlocker.emptyResponse()
                 }
                 return super.shouldInterceptRequest(view, request)
             }
