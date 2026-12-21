@@ -109,7 +109,7 @@ class MainActivity : Activity() {
     // Ad-shield JS ko page ke bilkul start par inject karo (popups se pehle)
     private fun installDocumentStartShield() {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            WebViewCompat.addDocumentStartJavascript(webView, AdBlocker.AD_SHIELD_JS, setOf("*"))
+            WebViewCompat.addDocumentStartJavaScript(webView, AdBlocker.AD_SHIELD_JS, setOf("*"))
         }
     }
 
