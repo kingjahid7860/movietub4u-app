@@ -1,5 +1,6 @@
 package com.movietub4u.app
 
+import android.net.Uri
 import android.webkit.WebResourceResponse
 import java.io.ByteArrayInputStream
 
@@ -31,6 +32,13 @@ object AdBlocker {
         return ALLOW_HOSTS.any { h.contains(it) } || PLAYER_HOSTS.any { h == it || h.endsWith(".$it") }
     }
 
+    // Purane code se compatibility: AdBlocker.isAd(url) ab bhi chalega
+    fun isAd(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val host = try { Uri.parse(url).host } catch (e: Exception) { null }
+        return shouldBlock(url, host)
+    }
+
     fun shouldBlock(url: String, host: String?): Boolean {
         val lower = url.lowercase()
 
@@ -47,8 +55,21 @@ object AdBlocker {
         return false
     }
 
+    private val recent = java.util.ArrayDeque<String>()
+
+    fun recentBlocked(): List<String> = synchronized(recent) { recent.toList() }
+
     private fun log(url: String, why: String): Boolean {
-        if (DEBUG) android.util.Log.d("AdBlocker", "BLOCKED ($why): $url")
+        if (DEBUG) {
+            val h = try { Uri.parse(url).host } catch (e: Exception) { null }
+            val label = (h ?: url) + " [" + why + "]"
+            synchronized(recent) {
+                recent.remove(label)
+                recent.addFirst(label)
+                while (recent.size > 8) recent.removeLast()
+            }
+            android.util.Log.d("AdBlocker", "BLOCKED ($why): $url")
+        }
         return true
     }
 
@@ -79,22 +100,16 @@ object AdBlocker {
               document.addEventListener(t, function(e) { if (e.isTrusted) lastGesture = Date.now(); }, true);
             });
 
-            // 2. window.open: sirf user click ke baad, aur sirf same-site / internal link
+            // 2. window.open: sirf user click ke baad.
+            //    Tumhari site par (Watch button) koi bhi link khulega, lekin wo app ke
+            //    URL filter se guzarta hai. Dusri sites par sirf same-site link.
             window.open = function(u) {
-              if (u && Date.now() - lastGesture < 1500 && okTarget(String(u))) {
+              if (u && Date.now() - lastGesture < 1500 &&
+                  (isInternalHost(location.hostname) || okTarget(String(u)))) {
                 location.href = String(u);
               }
               return null;
             };
-
-            // 3. Tumhari site par external target=_blank links sab ads hain
-            document.addEventListener('click', function(e) {
-              if (!isInternalHost(location.hostname)) return;
-              var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
-              if (a && a.target === '_blank' && !okTarget(a.href)) {
-                e.preventDefault(); e.stopPropagation();
-              }
-            }, true);
 
             // 4. Cosmetic CSS (specific selectors only, video iframe ko nahi chhoota)
             var css = [
